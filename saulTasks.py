@@ -1,0 +1,111 @@
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+import zipfile 
+
+def main():
+    
+    print("Loading data...")
+    
+    with zipfile.ZipFile('data/processed/company_year.csv.zip', 'r') as z:
+        with z.open('company_year.csv') as f:
+            df = pd.read_csv(f)
+
+    # SECTION 3: EDA
+    
+    print("\nSummary Statistics")
+    print(f"Data Shape: {df.shape}")
+    print("\nKey Financial Columns Summary:")
+    print(df[['revenue', 'receivables', 'total_assets', 'net_income', 'cfo', 'm_score']].describe())
+    print("\nCompanies per year:")
+    print(df['fiscal_year'].value_counts().sort_index())
+    print("\nCompanies by industry:")
+    print(df['industry'].value_counts())
+
+    print("\nMissing Values")
+    missing_pct = (df.isnull().sum() / len(df)) * 100
+    print(missing_pct[missing_pct > 0].sort_values(ascending=False))
+
+    plt.figure(figsize=(12, 6))
+    sns.boxplot(data=df[['debt_to_equity', 'current_ratio', 'accruals_ratio']])
+    plt.title('Outlier Check for Key Financial Ratios')
+    plt.yscale('symlog') 
+    plt.savefig('0.EDA_Outliers.png', dpi=300, bbox_inches='tight')
+    plt.close()
+
+    print("\nClass Balance")
+    print("Raw Counts:")
+    print(df['red_flag'].value_counts(dropna=False))
+    print("\nPercentage Breakdown:")
+    print(df['red_flag'].value_counts(normalize=True, dropna=False) * 100)
+
+    # SECTION 4: Visualizations
+
+    # Receivables vs revenue growth
+    plt.figure(figsize=(10, 6))
+    sns.boxplot(data=df.dropna(subset=['red_flag']), x='red_flag', y='rec_minus_rev_growth')
+    plt.axhline(0, color='red', linestyle='--', label='Equal Growth (0)')
+    plt.title('Receivables Growth vs Revenue Growth (Difference)')
+    plt.xlabel('Red Flag (1 = Fraud, 0 = Normal)')
+    plt.ylabel('Receivables Growth Minus Revenue Growth')
+    plt.ylim(-1, 1) 
+    plt.legend()
+    plt.savefig('1.Receivables_vs_Revenue.png', dpi=300, bbox_inches='tight')
+    plt.close()
+
+    # Net income vs operating cash flow
+    plt.figure(figsize=(8, 6))
+    sns.boxplot(data=df.dropna(subset=['red_flag']), x='red_flag', y='accruals_ratio')
+    plt.title('Net Income VS. Operating Cash Flow')
+    plt.xlabel('Red Flag (1 = Fraud, 0 = Normal)')
+    plt.ylabel('Accruals Ratio ((NI - CFO) / Assets)')
+    plt.ylim(-0.5, 0.5) 
+    plt.savefig('2.Net_vs_Operating.png', dpi=300, bbox_inches='tight')
+    plt.close()
+
+    # Debt vs liquidity
+    plt.figure(figsize=(8, 6))
+    sns.scatterplot(data=df, x='current_ratio', y='debt_to_equity', hue='red_flag', alpha=0.6)
+    plt.title('Debt vs Liquidity (Hypothesis 3)')
+    plt.xlabel('Current Ratio (Liquidity)')
+    plt.ylabel('Debt-to-Equity Ratio')
+    plt.xscale('log') 
+    plt.yscale('log')
+    plt.savefig('3.Debt_vs_Liquidity.png', dpi=300, bbox_inches='tight')
+    plt.close()
+
+    # M-Score by industry
+    plt.figure(figsize=(14, 6))
+    sns.boxplot(data=df, x='industry', y='m_score')
+    plt.axhline(-1.78, color='red', linestyle='--', label='M-Score Threshold (-1.78)')
+    plt.title('M-Score Distribution Across Industries')
+    plt.xticks(rotation=45, ha='right')
+    plt.legend()
+    plt.tight_layout()
+    plt.savefig('4.MScore_by_Industry.png', dpi=300, bbox_inches='tight')
+    plt.close()
+
+    # Red flags over time
+    yearly_flags = df.dropna(subset=['red_flag']).groupby('fiscal_year')['red_flag'].mean() * 100
+    plt.figure(figsize=(10, 5))
+    yearly_flags.plot(kind='bar', color='darkred')
+    plt.title('Percentage of Flagged Companies by Year')
+    plt.xlabel('Fiscal Year')
+    plt.ylabel('% of Companies Flagged')
+    plt.xticks(rotation=45)
+    plt.savefig('5.Red_Flags_Over_Time.png', dpi=300, bbox_inches='tight')
+    plt.close()
+
+    # Correlation heatmap
+    features = ['DSRI', 'GMI', 'AQI', 'SGI', 'DEPI', 'SGAI', 'LVGI', 'TATA', 
+                'm_score', 'rec_minus_rev_growth', 'accruals_ratio', 'debt_to_equity', 'current_ratio']
+    plt.figure(figsize=(12, 10))
+    corr_matrix = df[features].corr()
+    sns.heatmap(corr_matrix, annot=True, fmt='.2f', cmap='coolwarm', center=0)
+    plt.title('Correlation Heatmap of Engineered Features')
+    plt.tight_layout()
+    plt.savefig('6.Correlation_Heatmap.png', dpi=300, bbox_inches='tight')
+    plt.close()
+
+if __name__ == "__main__":
+    main()
