@@ -1,10 +1,10 @@
-"""Machine learning part (Progress Report section 6), owned by Kim Ngan Tran.
+"""Machine learning models for the red-flag detector.
 
 ML1 = logistic regression, ML2 = random forest. Both predict the AAER
 fraud label (red_flag) and are compared with two baselines.
 
 Run from the repo root:
-    python kimMLTasks.py
+    python MLTasks.py
 """
 import warnings
 import zipfile

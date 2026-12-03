@@ -12,17 +12,21 @@ data_prep/
 data/
   raw/                   # SEC zip files go here (not in the repo, too big)
   processed/
-    company_year.csv  # the cleaned dataset (see "Main columns" below)
+    company_year.csv.zip # the cleaned dataset (see "Main columns" below)
   aaer_raw.csv           # SEC fraud cases (AAERs) as year ranges, from Bao et al. (2020)
   aaer_labels.csv        # same, one row per misstated company-year (used as the label)
+saulTasks.py             # exploratory analysis and charts
+MLTasks.py               # machine learning models
 requirements.txt
 ```
 
 ## Just want the data?
 Load the cleaned dataset directly, no download needed:
 ```python
+import zipfile
 import pandas as pd
-df = pd.read_csv("data/processed/company_year.csv.gz")
+with zipfile.ZipFile("data/processed/company_year.csv.zip") as z, z.open("company_year.csv") as f:
+    df = pd.read_csv(f)
 ```
 
 ## How to rebuild the data from scratch
@@ -102,3 +106,38 @@ Colab deletes files when the runtime restarts, so copy the output to Google Driv
 | `accruals_ratio` | (net income - operating cash flow) / total assets (hypothesis 2) |
 | `debt_to_equity`, `current_ratio` | debt and liquidity (hypothesis 3) |
 | `red_flag` | 1 = SEC later charged the company with misstating this year (AAER), 0 = not, empty = not labeled (after 2013 or no data) |
+
+## Analysis scripts
+Run these from the repo root after installing the packages. Both read `data/processed/company_year.csv.zip` directly.
+
+### Exploratory analysis and charts
+```bash
+python saulTasks.py
+```
+Prints summary statistics, missing values and the class balance, and saves charts as PNG files in the repo root:
+- outliers in the key ratios
+- receivables growth vs revenue growth (hypothesis 1)
+- net income vs operating cash flow (hypothesis 2)
+- debt vs liquidity (hypothesis 3)
+- M-Score by industry
+- share of flagged companies by year
+- correlation heatmap of the features
+
+### Machine learning
+```bash
+python MLTasks.py
+```
+Trains two models to predict the fraud label (`red_flag`) and compares them with two baselines. It takes about a minute on a laptop.
+
+| Step | What the script does |
+|---|---|
+| Data | Labeled company-years only; train on 2010–2011, test on 2012–2013, so the model never sees the future |
+| Features | 8 Beneish ratios + 10 hypothesis ratios (growth, ROA, cash flow, accruals, debt-to-equity, current ratio, size) |
+| Preprocessing | Fill missing values with the median; clip at the training 1st/99th percentiles; standardize |
+| Models | Logistic regression and random forest (300 trees), both with balanced class weights |
+| Tuning | Grid search on the training years, scored by ROC-AUC, using 3-fold cross-validation repeated 5 times, with each company kept in one fold |
+| Baselines | Always predict "not flagged"; Beneish rule M-Score > −1.78 |
+| Decision rule | Flag the riskiest 5% of test company-years (fraud is under 1% of rows, so a 0.5 probability cutoff doesn't work) |
+| Output | Frauds caught, precision, recall, F1, ROC-AUC and PR-AUC for each model, plus the top features of each model |
+
+Fraud cases are rare (a few dozen labeled company-years), so results can change by a case or two between runs or random seeds. Read small differences between models as noise.
