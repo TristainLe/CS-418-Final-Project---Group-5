@@ -107,5 +107,29 @@ def main():
     plt.savefig('6.Correlation_Heatmap.png', dpi=300, bbox_inches='tight')
     plt.close()
 
+    # Company size distribution (SEC selection bias)
+    labeledData = df.dropna(subset=['red_flag', 'log_assets'])
+    plt.figure(figsize=(10, 6))
+    sns.kdeplot(
+        data=labeledData,
+        x='log_assets',
+        hue='red_flag',
+        common_norm=False,
+        fill=True,
+        alpha=0.35,
+        palette={0.0: 'steelblue', 1.0: 'crimson'}
+    )
+    medNormal = labeledData.loc[labeledData['red_flag'] == 0, 'log_assets'].median()
+    medFraud = labeledData.loc[labeledData['red_flag'] == 1, 'log_assets'].median()
+    plt.axvline(medNormal, color='steelblue', linestyle='--', label=f'Normal Median ({medNormal:.2f})')
+    plt.axvline(medFraud, color='crimson', linestyle='--', label=f'Flagged Median ({medFraud:.2f})')
+    plt.title('Company Size Distribution (Flagged vs. Normal)')
+    plt.xlabel('Company Size')
+    plt.ylabel('Density')
+    plt.legend()
+    plt.tight_layout()
+    plt.savefig('7.Company_Size_Bias.png', dpi=300, bbox_inches='tight')
+    plt.close()
+
 if __name__ == "__main__":
     main()
