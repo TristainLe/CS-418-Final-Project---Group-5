@@ -16,7 +16,7 @@ data/
   aaer_raw.csv           # SEC fraud cases (AAERs) as year ranges, from Bao et al. (2020)
   aaer_labels.csv        # same, one row per misstated company-year (used as the label)
 saulTasks.py             # exploratory analysis and charts
-MLTasks.py               # machine learning models
+MLTasks.py               # machine learning models (fraud classifiers + K-means performance groups)
 requirements.txt
 ```
 
@@ -141,3 +141,21 @@ Trains two models to predict the fraud label (`red_flag`) and compares them with
 | Output | Frauds caught, precision, recall, F1, ROC-AUC and PR-AUC for each model, plus the top features of each model |
 
 Fraud cases are rare (a few dozen labeled company-years), so results can change by a case or two between runs or random seeds. Read small differences between models as noise.
+
+#### ML3: performance groups (K-means clustering)
+After ML1 and ML2, the script groups companies by financial performance and checks whether some groups show more red flags. It uses no labels to build the groups.
+
+| Step | What the script does |
+|---|---|
+| Data | All years, but only companies with at least $10M in total assets and positive revenue (shell companies have near-zero assets, so their ratios explode), and only rows with all 6 features |
+| Features | ROA, cash flow to assets, revenue growth, accruals ratio, debt-to-equity, current ratio |
+| Preprocessing | Clip at the 5th/95th percentiles; standardize |
+| Model | K-means with k = 3. The silhouette score is printed for k = 2 to 6; it is highest at k = 2, so k = 3 is chosen because the groups are easier to interpret |
+| Group names | From each group's profile: **Weak** = lowest ROA; **Cash-rich** = highest current ratio and low debt; **Typical** = the rest, about 72% of rows |
+| Output | Median ratios per group; AAER fraud rate and M-Score flag rate (M > −1.78, over rows with an M-Score) per group; Fisher's exact test for the fraud rates; and a "too good to be true" check on Typical companies in the top 10% of accruals |
+
+Read ML3 with these caveats:
+- **Different data from ML1/ML2.** ML3 covers 37,368 company-years and 18 of the 38 frauds. 3 frauds are under $10M in assets; 17 are missing a feature, mostly revenue growth, which needs the prior year's 10-K. Don't compare ML3's rates directly with ML1/ML2.
+- **The fraud differences are not significant.** The Weak group's fraud rate is about twice the others' (p ≈ 0.21), and high-accrual Typical companies have about 3 times the rate of other Typical companies (p ≈ 0.11). Each result rests on 3 frauds.
+- **The M-Score result for high-accrual companies is partly built in.** Accruals (TATA) are part of the M-Score with the largest weight (4.679), and TATA ranks companies the same way as the accruals ratio. So the script also prints the flag rate with TATA held at its median. That rate is the fairer comparison: 13% vs 5%, against 36% vs 5% with TATA.
+- **High accruals are not always manipulation.** Many of the top names report a large one-time gain, such as selling a business or restructuring debt, while their operating cash flow is negative.

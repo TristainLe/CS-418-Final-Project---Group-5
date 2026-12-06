@@ -2,6 +2,8 @@
 
 ML1 = logistic regression, ML2 = random forest. Both predict the AAER
 fraud label (red_flag) and are compared with two baselines.
+ML3 = K-means clustering into Weak / Average / Strong performance groups,
+then compares fraud and M-Score flag rates across the groups.
 
 Run from the repo root:
     python MLTasks.py
@@ -11,12 +13,14 @@ import zipfile
 
 import numpy as np
 import pandas as pd
+from scipy.stats import fisher_exact
 from sklearn.base import BaseEstimator, TransformerMixin
+from sklearn.cluster import KMeans
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (average_precision_score, f1_score, precision_score,
-                             recall_score, roc_auc_score)
+                             recall_score, roc_auc_score, silhouette_score)
 from sklearn.model_selection import GridSearchCV, StratifiedGroupKFold
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
@@ -36,6 +40,9 @@ TRAIN_YEARS = [2010, 2011]
 TEST_YEARS = [2012, 2013]
 TOP_FRAC = 0.05          # flag the riskiest 5% of test company-years
 RANDOM_STATE = 42
+PERF_COLS = ["roa", "cfo_to_assets", "rev_growth", "accruals_ratio",
+             "debt_to_equity", "current_ratio"]   # ML3 clustering features
+MIN_ASSETS = 10e6        # ML3 drops companies with less than $10M in total assets
 
 
 class Winsorizer(BaseEstimator, TransformerMixin):
@@ -164,6 +171,78 @@ def main():
     print(pd.Series(np.abs(lr_coef), index=FEATURES).nlargest(5).round(3).to_string())
     print("\nTop 5 features, random forest (importance):")
     print(pd.Series(rf_imp, index=FEATURES).nlargest(5).round(3).to_string())
+
+    # ML3: K-means performance groups (unsupervised)
+    cluster_performance()
+
+
+def cluster_performance(k=3):
+    """ML3: group companies by performance with K-means, then compare red-flag rates.
+
+    Uses all company-years (labels are not needed to cluster). Three fixes keep
+    the clusters from being driven by outliers:
+      1. drop shell / tiny companies (total assets < $10M or no revenue),
+      2. clip each ratio at the 5th/95th percentile before scaling,
+      3. compute the M-Score flag rate only over rows that have an M-Score.
+    """
+    with zipfile.ZipFile(DATA_PATH) as z:
+        with z.open("company_year.csv") as f:
+            df = pd.read_csv(f)
+    df[PERF_COLS] = df[PERF_COLS].replace([np.inf, -np.inf], np.nan)
+
+
+    sized = df[(df["total_assets"] >= MIN_ASSETS) & (df["revenue"] > 0)]
+    d = sized.dropna(subset=PERF_COLS).copy()
+    
+    print(f"\nML3: K-means on {len(d)} of {len(df)} company-years "
+          f"({int(d['red_flag'].notna().sum())} labeled, {int(d['red_flag'].sum())} of {int(df['red_flag'].sum())} frauds)")
+    print(f"  Frauds dropped: {int(df['red_flag'].sum() - sized['red_flag'].sum())} under ${MIN_ASSETS / 1e6:.0f}M "
+          f"in assets or no revenue, {int(sized['red_flag'].sum() - d['red_flag'].sum())} missing a clustering "
+          f"feature (mostly revenue growth, which needs the prior year's 10-K)")
+
+    X = d[PERF_COLS].clip(d[PERF_COLS].quantile(0.05), d[PERF_COLS].quantile(0.95), axis=1)
+    Xs = StandardScaler().fit_transform(X)
+
+    print("Silhouette score by number of clusters (higher = cleaner groups):")
+    for n in range(2, 7):
+        labels = KMeans(n_clusters=n, n_init=10, random_state=RANDOM_STATE).fit_predict(Xs)
+        sil = silhouette_score(Xs, labels, sample_size=10000, random_state=RANDOM_STATE)
+        print(f"  k={n}: {sil:.3f}")
+
+    d["cluster"] = KMeans(n_clusters=k, n_init=10, random_state=RANDOM_STATE).fit_predict(Xs)
+    profile = d.groupby("cluster")[PERF_COLS].median()
+    names = dict(zip(profile["roa"].sort_values().index, ["Weak", "Average", "Strong"]))
+    d["performance"] = d["cluster"].map(names)
+    print(f"\nMedian ratios per group (k={k}, named by median ROA):")
+    print(profile.rename(index=names).round(3).to_string())
+
+    # Fix 3: missing M-Scores are dropped, not counted as "not flagged".
+    summary = d.groupby("performance").agg(
+        company_years=("cik", "size"),
+        labeled=("red_flag", "count"),
+        frauds=("red_flag", "sum"),
+        aaer_fraud_rate=("red_flag", "mean"),
+        mscore_flag_rate=("m_score", lambda s: (s.dropna() > M_CUTOFF).mean()),
+    )
+    print("\nRed flags per group:")
+    print(summary.round(4).to_string())
+
+    labeled = d[d["red_flag"].notna()]
+    weak, rest = labeled[labeled["performance"] == "Weak"], labeled[labeled["performance"] != "Weak"]
+    table = [[int(weak["red_flag"].sum()), int((weak["red_flag"] == 0).sum())],
+             [int(rest["red_flag"].sum()), int((rest["red_flag"] == 0).sum())]]
+    _, p = fisher_exact(table)
+    print(f"Fisher's exact test, Weak vs other groups' fraud rate: p = {p:.3f}")
+
+    strong = d[d["performance"] == "Strong"]
+    suspicious = strong[strong["accruals_ratio"] > strong["accruals_ratio"].quantile(0.90)]
+    print(f"\nStrong performers in the top 10% of accruals: {len(suspicious)} company-years, "
+          f"M-Score flag rate {(suspicious['m_score'].dropna() > M_CUTOFF).mean():.1%} "
+          f"(vs {(strong['m_score'].dropna() > M_CUTOFF).mean():.1%} for all Strong), "
+          f"{int(suspicious['red_flag'].sum())} frauds out of {int(suspicious['red_flag'].notna().sum())} labeled")
+    print("Top 15 by accruals ratio (high accruals can also be one-time gains, e.g. selling a business):")
+    cols = ["name", "fiscal_year", "roa", "cfo_to_assets", "accruals_ratio", "m_score", "red_flag"]
+    print(suspicious[cols].sort_values("accruals_ratio", ascending=False).head(15).round(3).to_string())
 
 
 if __name__ == "__main__":
