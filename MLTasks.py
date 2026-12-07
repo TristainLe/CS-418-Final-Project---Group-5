@@ -4,6 +4,9 @@ ML1 = logistic regression, ML2 = random forest. Both predict the AAER
 fraud label (red_flag) and are compared with two baselines.
 ML3 = K-means clustering into Weak / Average / Strong performance groups,
 then compares fraud and M-Score flag rates across the groups.
+ML4 = gradient boosting that predicts next-year financial distress for
+companies that are healthy this year. Unlike the fraud label, this label
+exists for every year, so there are thousands of positive cases.
 
 Run from the repo root:
     python MLTasks.py
@@ -16,7 +19,8 @@ import pandas as pd
 from scipy.stats import fisher_exact
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.cluster import KMeans
-from sklearn.ensemble import RandomForestClassifier
+from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
+from sklearn.inspection import permutation_importance
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (average_precision_score, f1_score, precision_score,
@@ -42,7 +46,11 @@ TOP_FRAC = 0.05          # flag the riskiest 5% of test company-years
 RANDOM_STATE = 42
 PERF_COLS = ["roa", "cfo_to_assets", "rev_growth", "accruals_ratio",
              "debt_to_equity", "current_ratio"]   # ML3 clustering features
-MIN_ASSETS = 10e6        # ML3 drops companies with less than $10M in total assets
+MIN_ASSETS = 10e6        # ML3 and ML4 drop companies with less than $10M in total assets
+DISTRESS_LOSS = -0.20    # ML4: distress = negative equity or net loss > 20% of total assets
+DISTRESS_TRAIN_YEARS = list(range(2010, 2021))   # labels come from fiscal years 2011-2021
+DISTRESS_TEST_YEARS = [2021, 2022, 2023, 2024]   # labels come from fiscal years 2022-2025
+DISTRESS_TOP_FRAC = 0.10  # about the base rate, so flag the riskiest 10%
 
 
 class Winsorizer(BaseEstimator, TransformerMixin):
@@ -73,7 +81,6 @@ def load_data():
 
 
 def make_splits(X, y, groups, n_splits=3, n_repeats=5):
-    """Repeated stratified CV with each company kept in one fold only."""
     splits = []
     for r in range(n_repeats):
         cv = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=r)
@@ -83,8 +90,8 @@ def make_splits(X, y, groups, n_splits=3, n_repeats=5):
 
 def build_pipeline(model):
     return make_pipeline(
-        SimpleImputer(strategy="median"),
         Winsorizer(0.01, 0.99),
+        SimpleImputer(strategy="median"),
         StandardScaler(),
         model,
     )
@@ -175,6 +182,9 @@ def main():
     # ML3: K-means performance groups (unsupervised)
     cluster_performance()
 
+    # ML4: next-year financial distress (gradient boosting)
+    predict_distress()
+
 
 def cluster_performance(k=3):
     """ML3: group companies by performance with K-means, then compare red-flag rates.
@@ -243,6 +253,83 @@ def cluster_performance(k=3):
     print("Top 15 by accruals ratio (high accruals can also be one-time gains, e.g. selling a business):")
     cols = ["name", "fiscal_year", "roa", "cfo_to_assets", "accruals_ratio", "m_score", "red_flag"]
     print(suspicious[cols].sort_values("accruals_ratio", ascending=False).head(15).round(3).to_string())
+
+
+
+def is_distressed(df):
+    """1 = negative equity or a net loss bigger than 20% of total assets; NaN if unknown."""
+    loss = df["net_income"] / df["total_assets"]
+    flag = (df["equity"] < 0) | (loss < DISTRESS_LOSS)
+    return flag.astype(float).where(df["equity"].notna() & loss.notna())
+
+
+def predict_distress():
+    """ML4: predict which healthy companies fall into financial distress next year.
+
+    Rows are company-years with at least $10M in assets that are NOT distressed
+    this year; the label is whether the same company is distressed in its next
+    fiscal year (rows without a next-year 10-K are dropped). Gradient boosting
+    handles missing values and outliers itself, so no imputing or clipping.
+    """
+    with zipfile.ZipFile(DATA_PATH) as z:
+        with z.open("company_year.csv") as f:
+            df = pd.read_csv(f)
+    df[FEATURES] = df[FEATURES].replace([np.inf, -np.inf], np.nan)
+    df["distressed"] = is_distressed(df)
+
+    nxt = df[["cik", "fiscal_year", "distressed"]].rename(columns={"distressed": "distress_next"})
+    nxt["fiscal_year"] -= 1
+    d = df.merge(nxt, on=["cik", "fiscal_year"], how="inner")
+    d = d[(d["distressed"] == 0) & d["distress_next"].notna() & (d["total_assets"] >= MIN_ASSETS)]
+
+    train = d[d["fiscal_year"].isin(DISTRESS_TRAIN_YEARS)]
+    test = d[d["fiscal_year"].isin(DISTRESS_TEST_YEARS)]
+    X_train, y_train = train[FEATURES].to_numpy(), train["distress_next"].astype(int).to_numpy()
+    X_test, y_test = test[FEATURES].to_numpy(), test["distress_next"].astype(int).to_numpy()
+    print(f"\nML4: next-year distress (negative equity or loss > {-DISTRESS_LOSS:.0%} of assets), "
+          f"healthy companies with at least ${MIN_ASSETS / 1e6:.0f}M in assets")
+    print(f"Train {DISTRESS_TRAIN_YEARS[0]}-{DISTRESS_TRAIN_YEARS[-1]}: {len(train)} rows, "
+          f"{y_train.sum()} fall into distress ({y_train.mean():.1%})")
+    print(f"Test  {DISTRESS_TEST_YEARS[0]}-{DISTRESS_TEST_YEARS[-1]}: {len(test)} rows, "
+          f"{y_test.sum()} fall into distress ({y_test.mean():.1%})")
+
+    print("Tuning ML4 (gradient boosting)...")
+    splits = make_splits(X_train, y_train, train["cik"].to_numpy(), n_splits=5, n_repeats=1)
+    gb_search = GridSearchCV(
+        HistGradientBoostingClassifier(max_iter=300, early_stopping=True,
+                                       random_state=RANDOM_STATE),
+        param_grid={"learning_rate": [0.03, 0.1],
+                    "max_leaf_nodes": [15, 31],
+                    "min_samples_leaf": [20, 100]},
+        cv=splits, scoring="roc_auc", n_jobs=-1,
+    )
+    gb_search.fit(X_train, y_train)
+    print(f"Best params: {gb_search.best_params_} (CV ROC-AUC {gb_search.best_score_:.3f})")
+    gb_score = gb_search.predict_proba(X_test)[:, 1]
+
+    # Baselines: the Beneish rule, and a one-ratio rule that ranks by lowest ROA.
+    m_raw = test["m_score"].to_numpy()
+    m_score = np.where(np.isnan(m_raw), np.nanmin(m_raw) - 1, m_raw)
+    roa = test["roa"].to_numpy()
+    low_roa = -np.where(np.isnan(roa), np.nanmax(roa), roa)
+    results = [
+        evaluate("Always 'not distressed'", y_test, np.zeros(len(y_test)),
+                 np.zeros(len(y_test), dtype=bool)),
+        evaluate(f"Beneish rule (M > {M_CUTOFF})", y_test, m_score, m_score > M_CUTOFF),
+        evaluate("Lowest ROA", y_test, low_roa, top_frac_flags(low_roa, DISTRESS_TOP_FRAC)),
+        evaluate("ML4: Gradient boosting", y_test, gb_score,
+                 top_frac_flags(gb_score, DISTRESS_TOP_FRAC)),
+    ]
+    out = pd.DataFrame(results).set_index("model").rename(columns={"total_frauds": "total_distress"})
+    print(f"\nResults on test years {DISTRESS_TEST_YEARS[0]}-{DISTRESS_TEST_YEARS[-1]} "
+          f"(lowest ROA and ML4 flag the top {DISTRESS_TOP_FRAC:.0%}):")
+    print(out.round(3).to_string())
+
+    # Permutation importance on the test years: drop in ROC-AUC when a feature is shuffled.
+    imp = permutation_importance(gb_search.best_estimator_, X_test, y_test, scoring="roc_auc",
+                                 n_repeats=5, random_state=RANDOM_STATE, n_jobs=-1)
+    print("\nTop 5 features, gradient boosting (drop in test ROC-AUC when shuffled):")
+    print(pd.Series(imp.importances_mean, index=FEATURES).nlargest(5).round(3).to_string())
 
 
 if __name__ == "__main__":

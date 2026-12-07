@@ -16,7 +16,7 @@ data/
   aaer_raw.csv           # SEC fraud cases (AAERs) as year ranges, from Bao et al. (2020)
   aaer_labels.csv        # same, one row per misstated company-year (used as the label)
 saulTasks.py             # exploratory analysis and charts
-MLTasks.py               # machine learning models (fraud classifiers + K-means performance groups)
+MLTasks.py               # machine learning models (fraud classifiers, K-means performance groups, distress model)
 requirements.txt
 ```
 
@@ -133,7 +133,7 @@ Trains two models to predict the fraud label (`red_flag`) and compares them with
 |---|---|
 | Data | Labeled company-years only; train on 2010–2011, test on 2012–2013, so the model never sees the future |
 | Features | 8 Beneish ratios + 10 hypothesis ratios (growth, ROA, cash flow, accruals, debt-to-equity, current ratio, size) |
-| Preprocessing | Fill missing values with the median; clip at the training 1st/99th percentiles; standardize |
+| Preprocessing | Clip at the training 1st/99th percentiles; fill missing values with the median; standardize |
 | Models | Logistic regression and random forest (300 trees), both with balanced class weights |
 | Tuning | Grid search on the training years, scored by ROC-AUC, using 3-fold cross-validation repeated 5 times, with each company kept in one fold |
 | Baselines | Always predict "not flagged"; Beneish rule M-Score > −1.78 |
@@ -159,3 +159,19 @@ Read ML3 with these caveats:
 - **The fraud differences are not significant.** The Weak group's fraud rate is about twice the others' (p ≈ 0.21), and high-accrual Typical companies have about 3 times the rate of other Typical companies (p ≈ 0.11). Each result rests on 3 frauds.
 - **The M-Score result for high-accrual companies is partly built in.** Accruals (TATA) are part of the M-Score with the largest weight (4.679), and TATA ranks companies the same way as the accruals ratio. So the script also prints the flag rate with TATA held at its median. That rate is the fairer comparison: 13% vs 5%, against 36% vs 5% with TATA.
 - **High accruals are not always manipulation.** Many of the top names report a large one-time gain, such as selling a business or restructuring debt, while their operating cash flow is negative.
+
+#### ML4: next-year financial distress (gradient boosting)
+The fraud label covers only 38 company-years, which is too few to tell models apart. Hypothesis 3 is about financial distress, and distress can be labeled for every year, so ML4 predicts which **healthy** companies fall into distress the next year.
+
+| Step | What the script does |
+|---|---|
+| Label | Distress = negative equity, or a net loss bigger than 20% of total assets. A row is a company-year that is **not** distressed; the label is 1 if the same company is distressed in its next fiscal year. Rows without a next-year 10-K are dropped |
+| Data | Companies with at least $10M in total assets. Train on fiscal years 2010–2020 (about 23,000 rows, 6.9% fall into distress), test on 2021–2024 (about 9,000 rows, 8.7%) |
+| Features | Same 18 features as ML1/ML2 |
+| Model | Histogram gradient boosting (scikit-learn), which handles missing values and outliers itself, so there is no imputing or clipping |
+| Tuning | Grid search over learning rate, leaf count and minimum leaf size, scored by ROC-AUC, using 5-fold cross-validation with each company kept in one fold |
+| Baselines | Always predict "not distressed"; Beneish rule M-Score > −1.78; rank by lowest ROA (one ratio, no model) |
+| Decision rule | Flag the riskiest 10% of test company-years, close to the distress rate |
+| Output | Same metrics as ML1/ML2, plus the top 5 features by permutation importance on the test years |
+
+Results on 2021–2024: gradient boosting catches 414 of 778 companies that fell into distress in its top 10% (recall 53%, precision 46%, ROC-AUC 0.89). Ranking by lowest ROA alone catches 341 (ROC-AUC 0.79). The M-Score rule does worse than random (ROC-AUC 0.42), so it is not a distress signal. The model relies most on ROA, then debt-to-equity, cash flow to assets and size. That supports Hypothesis 3: debt and weak cash flow add warning signs beyond current profitability. Distress is a different question from fraud, so don't compare these numbers with ML1/ML2.
