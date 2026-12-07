@@ -1,10 +1,10 @@
 """Machine learning models for the red-flag detector.
 
-ML1 = logistic regression, ML2 = random forest. Both predict the AAER
-fraud label (red_flag) and are compared with two baselines.
+ML1 = logistic regression, ML2 = random forest (Kim Ngan Tran). Both predict
+the AAER fraud label (red_flag) and are compared with two baselines.
 ML3 = K-means clustering into Weak / Average / Strong performance groups,
-then compares fraud and M-Score flag rates across the groups.
-ML4 = gradient boosting that predicts next-year financial distress for
+then compares fraud and M-Score flag rates across the groups (Tristain Le).
+ML4 = gradient boosting (Kim Ngan Tran) that predicts next-year financial distress for
 companies that are healthy this year. Unlike the fraud label, this label
 exists for every year, so there are thousands of positive cases.
 
@@ -17,13 +17,12 @@ import zipfile
 import numpy as np
 import pandas as pd
 from scipy.stats import fisher_exact
-from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.cluster import KMeans
 from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
 from sklearn.inspection import permutation_importance
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import (average_precision_score, f1_score, precision_score,
+from sklearn.metrics import (accuracy_score, average_precision_score, f1_score, precision_score,
                              recall_score, roc_auc_score, silhouette_score)
 from sklearn.model_selection import GridSearchCV, StratifiedGroupKFold
 from sklearn.pipeline import make_pipeline
@@ -35,10 +34,10 @@ warnings.filterwarnings("ignore", message=".*encountered in matmul", category=Ru
 
 DATA_PATH = "data/processed/company_year.csv.zip"
 BENEISH = ["DSRI", "GMI", "AQI", "SGI", "DEPI", "SGAI", "LVGI", "TATA"]
-HYPOTHESIS = ["rec_minus_rev_growth", "rev_growth", "rec_growth", "roa",
+HYPOTHESIS = ["rev_growth", "rec_growth", "rec_minus_rev_growth", "roa",
               "cfo_to_assets", "accruals_ratio", "ni_up_cfo_down",
               "debt_to_equity", "current_ratio", "log_assets"]
-FEATURES = BENEISH + HYPOTHESIS
+FEATURES = HYPOTHESIS + BENEISH   # same order as the notebook (random forest results depend on it)
 M_CUTOFF = -1.78
 TRAIN_YEARS = [2010, 2011]
 TEST_YEARS = [2012, 2013]
@@ -51,23 +50,6 @@ DISTRESS_LOSS = -0.20    # ML4: distress = negative equity or net loss > 20% of 
 DISTRESS_TRAIN_YEARS = list(range(2010, 2021))   # labels come from fiscal years 2011-2021
 DISTRESS_TEST_YEARS = [2021, 2022, 2023, 2024]   # labels come from fiscal years 2022-2025
 DISTRESS_TOP_FRAC = 0.10  # about the base rate, so flag the riskiest 10%
-
-
-class Winsorizer(BaseEstimator, TransformerMixin):
-    """Clip each column at the 1st/99th percentiles learned from the training data."""
-
-    def __init__(self, lower=0.01, upper=0.99):
-        self.lower = lower
-        self.upper = upper
-
-    def fit(self, X, y=None):
-        X = np.asarray(X, dtype=float)
-        self.lo_ = np.nanpercentile(X, self.lower * 100, axis=0)
-        self.hi_ = np.nanpercentile(X, self.upper * 100, axis=0)
-        return self
-
-    def transform(self, X):
-        return np.clip(np.asarray(X, dtype=float), self.lo_, self.hi_)
 
 
 def load_data():
@@ -88,23 +70,34 @@ def make_splits(X, y, groups, n_splits=3, n_repeats=5):
     return splits
 
 
-def build_pipeline(model):
-    return make_pipeline(
-        Winsorizer(0.01, 0.99),
-        SimpleImputer(strategy="median"),
-        StandardScaler(),
-        model,
-    )
+def tune(name, model, param_grid, X_train, y_train, splits, scale=True):
+    """Same as the notebook's run_model: median impute, (scale), tune on CV ROC-AUC."""
+    steps = [SimpleImputer(strategy="median")] + ([StandardScaler()] if scale else []) + [model]
+    pipe = make_pipeline(*steps)
+    est_name = pipe.steps[-1][0]
+    search = GridSearchCV(pipe, {f"{est_name}__{k}": v for k, v in param_grid.items()},
+                          scoring={"roc_auc": "roc_auc", "pr_auc": "average_precision"},
+                          refit="roc_auc", cv=splits, n_jobs=1)
+    print(f"\nTuning {name}...")
+    search.fit(X_train, y_train)
+    cv, i = pd.DataFrame(search.cv_results_), search.best_index_
+    print(f"Best params: { {k.split('__', 1)[1]: v for k, v in search.best_params_.items()} }")
+    print(f"CV on train years: ROC-AUC {cv.loc[i, 'mean_test_roc_auc']:.3f} "
+          f"± {cv.loc[i, 'std_test_roc_auc']:.3f}, PR-AUC {cv.loc[i, 'mean_test_pr_auc']:.4f} "
+          f"(random = {np.mean(y_train):.4f})")
+    return search
 
 
 def evaluate(name, y_true, score, flagged):
     """Metrics for one model. `flagged` is the boolean decision, `score` ranks risk."""
     y_true = np.asarray(y_true)
+    flagged = np.asarray(flagged, dtype=bool)
     return {
         "model": name,
         "flagged": int(flagged.sum()),
         "caught": int(y_true[flagged].sum()),
         "total_frauds": int(y_true.sum()),
+        "accuracy": accuracy_score(y_true, flagged),
         "precision": precision_score(y_true, flagged, zero_division=0),
         "recall": recall_score(y_true, flagged, zero_division=0),
         "f1": f1_score(y_true, flagged, zero_division=0),
@@ -114,10 +107,35 @@ def evaluate(name, y_true, score, flagged):
 
 
 def top_frac_flags(score, frac=TOP_FRAC):
-    k = int(np.ceil(frac * len(score)))
-    flags = np.zeros(len(score), dtype=bool)
-    flags[np.argsort(-score)[:k]] = True
+    """Flag the riskiest `frac` of rows (same as the notebook's top_share)."""
+    s = pd.Series(np.asarray(score, dtype=float)).fillna(-np.inf).to_numpy()
+    k = max(1, int(round(len(s) * frac)))
+    flags = np.zeros(len(s), dtype=bool)
+    flags[np.argsort(-s, kind="stable")[:k]] = True
     return flags
+
+
+def train_vs_test(models, X_train, y_train, X_test, y_test, frac=TOP_FRAC):
+    """Compare each tuned model on the training years, in cross-validation and on the test years.
+
+    `models` maps a name to a fitted GridSearchCV. Train scores are in-sample, so they
+    are optimistic; a big gap between train and CV/test means the model is overfitting.
+    """
+    rows = []
+    for name, search in models.items():
+        train_score = search.predict_proba(X_train)[:, 1]
+        test_score = search.predict_proba(X_test)[:, 1]
+        rows.append({
+            "model": name,
+            "train_roc_auc": roc_auc_score(y_train, train_score),
+            "cv_roc_auc": search.best_score_,
+            "test_roc_auc": roc_auc_score(y_test, test_score),
+            "train_recall": recall_score(y_train, top_frac_flags(train_score, frac)),
+            "test_recall": recall_score(y_test, top_frac_flags(test_score, frac)),
+        })
+    print(f"\nTrain vs test (recall = share of positives in the top {frac:.0%}; "
+          f"train is in-sample, CV is cross-validation on the training years):")
+    print(pd.DataFrame(rows).set_index("model").round(3).to_string())
 
 
 def main():
@@ -126,41 +144,47 @@ def main():
 
     train = df[df["fiscal_year"].isin(TRAIN_YEARS)]
     test = df[df["fiscal_year"].isin(TEST_YEARS)]
-    X_train, y_train = train[FEATURES].to_numpy(), train["red_flag"].astype(int).to_numpy()
-    X_test, y_test = test[FEATURES].to_numpy(), test["red_flag"].astype(int).to_numpy()
+    # Clip extreme ratios at the training 1st/99th percentiles (no peeking at the test set).
+    lo, hi = train[FEATURES].quantile(0.01), train[FEATURES].quantile(0.99)
+    X_train = train[FEATURES].clip(lo, hi, axis=1)
+    X_test = test[FEATURES].clip(lo, hi, axis=1)
+    y_train, y_test = train["red_flag"].astype(int), test["red_flag"].astype(int)
     print(f"Train {TRAIN_YEARS}: {len(train)} rows, {y_train.sum()} frauds")
     print(f"Test  {TEST_YEARS}: {len(test)} rows, {y_test.sum()} frauds")
 
-    splits = make_splits(X_train, y_train, train["cik"].to_numpy())
+    # Frauds often span several years, so some test companies were already flagged in training.
+    pos_train = set(train.loc[train["red_flag"] == 1, "cik"])
+    pos_test = set(test.loc[test["red_flag"] == 1, "cik"])
+    print(f"{len(pos_test & pos_train)} of {len(pos_test)} flagged test companies "
+          f"were also flagged in a training year")
 
-    # ML1: logistic regression
-    print("\nTuning ML1 (logistic regression)...")
-    lr_search = GridSearchCV(
-        build_pipeline(LogisticRegression(class_weight="balanced", max_iter=5000)),
-        param_grid={"logisticregression__C": [0.001, 0.01, 0.1, 1, 10]},
-        cv=splits, scoring="roc_auc", n_jobs=1,
-    )
-    lr_search.fit(X_train, y_train)
-    print(f"Best params: {lr_search.best_params_}")
+    splits = make_splits(X_train, y_train, train["cik"])
+
+    # ML1: logistic regression (L1 or L2 penalty, tuned C)
+    lr_search = tune("ML1 (logistic regression)",
+                     LogisticRegression(max_iter=5000, class_weight="balanced",
+                                        solver="liblinear", random_state=0),
+                     {"C": [0.001, 0.01, 0.1, 1], "penalty": ["l1", "l2"]},
+                     X_train, y_train, splits)
     lr_score = lr_search.predict_proba(X_test)[:, 1]
 
-    # ML2: random forest
-    print("\nTuning ML2 (random forest)...")
-    rf_search = GridSearchCV(
-        build_pipeline(RandomForestClassifier(n_estimators=300, class_weight="balanced",
-                                              random_state=RANDOM_STATE, n_jobs=-1)),
-        param_grid={"randomforestclassifier__min_samples_leaf": [1, 5, 20],
-                    "randomforestclassifier__max_features": ["sqrt", 0.5]},
-        cv=splits, scoring="roc_auc", n_jobs=1,
-    )
-    rf_search.fit(X_train, y_train)
-    print(f"Best params: {rf_search.best_params_}")
+    # ML2: random forest (trees don't need scaling)
+    rf_search = tune("ML2 (random forest)",
+                     RandomForestClassifier(n_estimators=300, class_weight="balanced_subsample",
+                                            n_jobs=-1, random_state=0),
+                     {"min_samples_leaf": [5, 20, 50, 100], "max_features": ["sqrt", 0.5]},
+                     X_train, y_train, splits, scale=False)
     rf_score = rf_search.predict_proba(X_test)[:, 1]
+
+    def caught_report(name, flags):
+        hit = test[flags & (y_test.to_numpy() == 1)]
+        repeat = hit["cik"].isin(pos_train).sum()
+        print(f"  {name}: caught {len(hit)} of {y_test.sum()} "
+              f"({repeat} from companies already flagged in a training year, {len(hit) - repeat} new)")
 
     # Results on the test years
     # Missing M-Scores count as "not flagged" and rank as the lowest risk.
-    m_raw = test["m_score"].to_numpy()
-    m_score = np.where(np.isnan(m_raw), np.nanmin(m_raw) - 1, m_raw)
+    m_score = test["m_score"].fillna(-99).to_numpy()
     results = [
         evaluate("Always 'not flagged'", y_test, np.zeros(len(y_test)),
                  np.zeros(len(y_test), dtype=bool)),
@@ -170,6 +194,11 @@ def main():
     ]
     print(f"\nResults on test years {TEST_YEARS} (ML models flag the top {TOP_FRAC:.0%}):")
     print(pd.DataFrame(results).set_index("model").round(3).to_string())
+    caught_report("Beneish rule", m_score > M_CUTOFF)
+    caught_report("ML1", top_frac_flags(lr_score))
+    caught_report("ML2", top_frac_flags(rf_score))
+    train_vs_test({"ML1: Logistic regression": lr_search, "ML2: Random forest": rf_search},
+                  X_train, y_train, X_test, y_test)
 
     # Feature importance
     lr_coef = lr_search.best_estimator_.named_steps["logisticregression"].coef_[0]
@@ -187,7 +216,7 @@ def main():
 
 
 def cluster_performance(k=3):
-    """ML3: group companies by performance with K-means, then compare red-flag rates.
+    """ML3 (Tristain Le): group companies by performance with K-means, then compare red-flag rates.
 
     Uses all company-years (labels are not needed to cluster). Three fixes keep
     the clusters from being driven by outliers:
@@ -264,7 +293,7 @@ def is_distressed(df):
 
 
 def predict_distress():
-    """ML4: predict which healthy companies fall into financial distress next year.
+    """ML4 (Kim Ngan Tran): predict which healthy companies fall into financial distress next year.
 
     Rows are company-years with at least $10M in assets that are NOT distressed
     this year; the label is whether the same company is distressed in its next
@@ -324,6 +353,8 @@ def predict_distress():
     print(f"\nResults on test years {DISTRESS_TEST_YEARS[0]}-{DISTRESS_TEST_YEARS[-1]} "
           f"(lowest ROA and ML4 flag the top {DISTRESS_TOP_FRAC:.0%}):")
     print(out.round(3).to_string())
+    train_vs_test({"ML4: Gradient boosting": gb_search}, X_train, y_train, X_test, y_test,
+                  DISTRESS_TOP_FRAC)
 
     # Permutation importance on the test years: drop in ROC-AUC when a feature is shuffled.
     imp = permutation_importance(gb_search.best_estimator_, X_test, y_test, scoring="roc_auc",
