@@ -1,7 +1,8 @@
 """Machine learning models for the red-flag detector.
 
-ML1 = logistic regression, ML2 = random forest (Kim Ngan Tran). Both predict
-the AAER fraud label (red_flag) and are compared with two baselines.
+ML1 = logistic regression. (Kim Ngan Tran). 
+ML2 = random forest (Kim Ngan Tran). 
+=> Both predict the AAER fraud label (red_flag) and are compared with two baselines.
 ML3 = K-means clustering into Weak / Average / Strong performance groups,
 then compares fraud and M-Score flag rates across the groups (Tristain Le).
 ML4 = gradient boosting (Kim Ngan Tran) that predicts next-year financial distress for
@@ -9,7 +10,7 @@ companies that are healthy this year. Unlike the fraud label, this label
 exists for every year, so there are thousands of positive cases.
 
 Run from the repo root:
-    python MLTasks.py
+    python ml_models.py
 """
 import warnings
 import zipfile
@@ -37,7 +38,7 @@ BENEISH = ["DSRI", "GMI", "AQI", "SGI", "DEPI", "SGAI", "LVGI", "TATA"]
 HYPOTHESIS = ["rev_growth", "rec_growth", "rec_minus_rev_growth", "roa",
               "cfo_to_assets", "accruals_ratio", "ni_up_cfo_down",
               "debt_to_equity", "current_ratio", "log_assets"]
-FEATURES = HYPOTHESIS + BENEISH   # same order as the notebook (random forest results depend on it)
+FEATURES = HYPOTHESIS + BENEISH   
 M_CUTOFF = -1.78
 TRAIN_YEARS = [2010, 2011]
 TEST_YEARS = [2012, 2013]

@@ -15,8 +15,11 @@ data/
     company_year.csv.zip # the cleaned dataset (see "Main columns" below)
   aaer_raw.csv           # SEC fraud cases (AAERs) as year ranges, from Bao et al. (2020)
   aaer_labels.csv        # same, one row per misstated company-year (used as the label)
-saulTasks.py             # exploratory analysis and charts
-MLTasks.py               # machine learning models (fraud classifiers, K-means performance groups, distress model)
+figures/                 # the 8 charts made by eda_visualizations.py (used in the report)
+docs/
+  Progress_Report_Group5.ipynb   # mid-term progress report
+eda_visualizations.py    # exploratory analysis and charts (Saul Hernandez)
+ml_models.py             # machine learning models: fraud classifiers, K-means groups, distress model
 requirements.txt
 ```
 
@@ -72,9 +75,9 @@ This saves `data/processed/company_year.csv`. What it does:
    - Only fiscal years up to 2013 are labeled, because fraud is usually caught years later and our AAER data covers cases announced through 2018.
    - If `data/aaer_labels.csv` is missing, it falls back to the M-Score rule (M > -1.78).
 
-To save a compressed file (smaller, and GitHub-friendly), end the output name in `.gz`:
+The analysis scripts read the zipped copy, `data/processed/company_year.csv.zip`. After rebuilding, zip the new file so they pick it up:
 ```bash
-python data_prep/build_dataset.py --out data/processed/company_year.csv.gz
+cd data/processed && zip -X company_year.csv.zip company_year.csv && cd ../..
 ```
 
 ### 3. Fraud labels (AAER)
@@ -91,7 +94,8 @@ python data_prep/make_aaer_labels.py --input data/aaer_raw.csv --out data/aaer_l
 %cd CS-418-Final-Project---Group-5
 !pip install -r requirements.txt
 !python data_prep/download_sec_data.py --user-agent "your_email@uic.edu"
-!python data_prep/build_dataset.py --out data/processed/company_year.csv.gz
+!python data_prep/build_dataset.py
+!cd data/processed && zip -X company_year.csv.zip company_year.csv
 ```
 Colab deletes files when the runtime restarts, so copy the output to Google Drive when it's done.
 
@@ -112,20 +116,24 @@ Run these from the repo root after installing the packages. Both read `data/proc
 
 ### Exploratory analysis and charts
 ```bash
-python saulTasks.py
+python eda_visualizations.py
 ```
-Prints summary statistics, missing values and the class balance, and saves charts as PNG files in the repo root:
-- outliers in the key ratios
-- receivables growth vs revenue growth (hypothesis 1)
-- net income vs operating cash flow (hypothesis 2)
-- debt vs liquidity (hypothesis 3)
-- M-Score by industry
-- share of flagged companies by year
-- correlation heatmap of the features
+Prints summary statistics, missing values and the class balance, and saves 8 charts as PNG files in `figures/`:
+
+| File | Chart |
+|---|---|
+| `0.EDA_Outliers.png` | outliers in the key ratios |
+| `1.Receivables_vs_Revenue.png` | receivables growth vs revenue growth (hypothesis 1) |
+| `2.Net_vs_Operating.png` | net income vs operating cash flow (hypothesis 2) |
+| `3.Debt_vs_Liquidity.png` | debt vs liquidity (hypothesis 3) |
+| `4.MScore_by_Industry.png` | M-Score by industry |
+| `5.Red_Flags_Over_Time.png` | share of flagged companies by year |
+| `6.Correlation_Heatmap.png` | correlation heatmap of the features |
+| `7.Company_Size_Bias.png` | company size of flagged vs normal companies (SEC selection bias) |
 
 ### Machine learning
 ```bash
-python MLTasks.py
+python ml_models.py
 ```
 Runs four analyses in one go. It takes about a minute on a laptop.
 

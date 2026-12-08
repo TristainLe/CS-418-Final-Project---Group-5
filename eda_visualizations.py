@@ -1,10 +1,14 @@
 import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
-import zipfile 
+import zipfile
+import os
+
+FIG_DIR = 'figures'   # all charts are saved here
 
 def main():
-    
+
+    os.makedirs(FIG_DIR, exist_ok=True)
     print("Loading data...")
     
     with zipfile.ZipFile('data/processed/company_year.csv.zip', 'r') as z:
@@ -30,7 +34,7 @@ def main():
     sns.boxplot(data=df[['debt_to_equity', 'current_ratio', 'accruals_ratio']])
     plt.title('Outlier Check for Key Financial Ratios')
     plt.yscale('symlog') 
-    plt.savefig('0.EDA_Outliers.png', dpi=300, bbox_inches='tight')
+    plt.savefig(os.path.join(FIG_DIR, '0.EDA_Outliers.png'), dpi=300, bbox_inches='tight')
     plt.close()
 
     print("\nClass Balance")
@@ -50,7 +54,7 @@ def main():
     plt.ylabel('Receivables Growth Minus Revenue Growth')
     plt.ylim(-1, 1) 
     plt.legend()
-    plt.savefig('1.Receivables_vs_Revenue.png', dpi=300, bbox_inches='tight')
+    plt.savefig(os.path.join(FIG_DIR, '1.Receivables_vs_Revenue.png'), dpi=300, bbox_inches='tight')
     plt.close()
 
     # Net income vs operating cash flow
@@ -60,7 +64,7 @@ def main():
     plt.xlabel('Red Flag (1 = Fraud, 0 = Normal)')
     plt.ylabel('Accruals Ratio ((NI - CFO) / Assets)')
     plt.ylim(-0.5, 0.5) 
-    plt.savefig('2.Net_vs_Operating.png', dpi=300, bbox_inches='tight')
+    plt.savefig(os.path.join(FIG_DIR, '2.Net_vs_Operating.png'), dpi=300, bbox_inches='tight')
     plt.close()
 
     # Debt vs liquidity
@@ -71,7 +75,7 @@ def main():
     plt.ylabel('Debt-to-Equity Ratio')
     plt.xscale('log') 
     plt.yscale('log')
-    plt.savefig('3.Debt_vs_Liquidity.png', dpi=300, bbox_inches='tight')
+    plt.savefig(os.path.join(FIG_DIR, '3.Debt_vs_Liquidity.png'), dpi=300, bbox_inches='tight')
     plt.close()
 
     # M-Score by industry
@@ -82,7 +86,7 @@ def main():
     plt.xticks(rotation=45, ha='right')
     plt.legend()
     plt.tight_layout()
-    plt.savefig('4.MScore_by_Industry.png', dpi=300, bbox_inches='tight')
+    plt.savefig(os.path.join(FIG_DIR, '4.MScore_by_Industry.png'), dpi=300, bbox_inches='tight')
     plt.close()
 
     # Red flags over time
@@ -93,7 +97,7 @@ def main():
     plt.xlabel('Fiscal Year')
     plt.ylabel('% of Companies Flagged')
     plt.xticks(rotation=45)
-    plt.savefig('5.Red_Flags_Over_Time.png', dpi=300, bbox_inches='tight')
+    plt.savefig(os.path.join(FIG_DIR, '5.Red_Flags_Over_Time.png'), dpi=300, bbox_inches='tight')
     plt.close()
 
     # Correlation heatmap
@@ -104,7 +108,7 @@ def main():
     sns.heatmap(corr_matrix, annot=True, fmt='.2f', cmap='coolwarm', center=0)
     plt.title('Correlation Heatmap of Engineered Features')
     plt.tight_layout()
-    plt.savefig('6.Correlation_Heatmap.png', dpi=300, bbox_inches='tight')
+    plt.savefig(os.path.join(FIG_DIR, '6.Correlation_Heatmap.png'), dpi=300, bbox_inches='tight')
     plt.close()
 
     # Company size distribution (SEC selection bias)
@@ -128,7 +132,7 @@ def main():
     plt.ylabel('Density')
     plt.legend()
     plt.tight_layout()
-    plt.savefig('7.Company_Size_Bias.png', dpi=300, bbox_inches='tight')
+    plt.savefig(os.path.join(FIG_DIR, '7.Company_Size_Bias.png'), dpi=300, bbox_inches='tight')
     plt.close()
 
 if __name__ == "__main__":

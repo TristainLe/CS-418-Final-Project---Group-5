@@ -1,0 +1,15 @@
+# macOS
+.DS_Store
+__MACOSX/
+
+# Python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Raw SEC downloads (about 5.6 GB, rebuilt by data_prep/download_sec_data.py)
+data/raw/
+
+# Uncompressed build output (the repo keeps the zipped copy)
+data/processed/company_year.csv
+data/processed/company_year.csv.gz
