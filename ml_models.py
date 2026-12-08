@@ -3,7 +3,7 @@
 ML1 = logistic regression. (Kim Ngan Tran). 
 ML2 = random forest (Kim Ngan Tran). 
 => Both predict the AAER fraud label (red_flag) and are compared with two baselines.
-ML3 = K-means clustering into Weak / Average / Strong performance groups,
+ML3 = K-means clustering into Typical / Cash-rich / Weak performance groups,
 then compares fraud and M-Score flag rates across the groups (Tristain Le).
 ML4 = gradient boosting (Kim Ngan Tran) that predicts next-year financial distress for
 companies that are healthy this year. Unlike the fraud label, this label
@@ -251,38 +251,55 @@ def cluster_performance(k=3):
 
     d["cluster"] = KMeans(n_clusters=k, n_init=10, random_state=RANDOM_STATE).fit_predict(Xs)
     profile = d.groupby("cluster")[PERF_COLS].median()
-    names = dict(zip(profile["roa"].sort_values().index, ["Weak", "Average", "Strong"]))
+    weak_c = profile["roa"].idxmin()
+    cash_c = profile.drop(weak_c)["current_ratio"].idxmax()
+    names = {c: "Weak" if c == weak_c else "Cash-rich" if c == cash_c else "Typical" for c in profile.index}
     d["performance"] = d["cluster"].map(names)
-    print(f"\nMedian ratios per group (k={k}, named by median ROA):")
-    print(profile.rename(index=names).round(3).to_string())
+    profile = profile.rename(index=names)
+    profile.insert(0, "share", d["performance"].value_counts(normalize=True))
+    print(f"\nMedian ratios per group (k={k}):")
+    print(profile.round(3).to_string())
 
-    # Fix 3: missing M-Scores are dropped, not counted as "not flagged".
+    d["m_score_no_tata"] = d["m_score"] - 4.679 * (d["TATA"] - d["TATA"].median())
+
+    def flag_rate(s):
+        return (s.dropna() > M_CUTOFF).mean()
+
     summary = d.groupby("performance").agg(
         company_years=("cik", "size"),
         labeled=("red_flag", "count"),
         frauds=("red_flag", "sum"),
         aaer_fraud_rate=("red_flag", "mean"),
-        mscore_flag_rate=("m_score", lambda s: (s.dropna() > M_CUTOFF).mean()),
+        mscore_flag_rate=("m_score", flag_rate),
+        flag_rate_tata_at_median=("m_score_no_tata", flag_rate),
     )
     print("\nRed flags per group:")
     print(summary.round(4).to_string())
+    weak = d[d["performance"] == "Weak"]
+    print(f"Fisher's exact test, Weak vs other groups' fraud rate: "
+          f"p = {fisher_p(weak, d[d['performance'] != 'Weak']):.3f}")
 
-    labeled = d[d["red_flag"].notna()]
-    weak, rest = labeled[labeled["performance"] == "Weak"], labeled[labeled["performance"] != "Weak"]
-    table = [[int(weak["red_flag"].sum()), int((weak["red_flag"] == 0).sum())],
-             [int(rest["red_flag"].sum()), int((rest["red_flag"] == 0).sum())]]
-    _, p = fisher_exact(table)
-    print(f"Fisher's exact test, Weak vs other groups' fraud rate: p = {p:.3f}")
-
-    strong = d[d["performance"] == "Strong"]
-    suspicious = strong[strong["accruals_ratio"] > strong["accruals_ratio"].quantile(0.90)]
-    print(f"\nStrong performers in the top 10% of accruals: {len(suspicious)} company-years, "
-          f"M-Score flag rate {(suspicious['m_score'].dropna() > M_CUTOFF).mean():.1%} "
-          f"(vs {(strong['m_score'].dropna() > M_CUTOFF).mean():.1%} for all Strong), "
-          f"{int(suspicious['red_flag'].sum())} frauds out of {int(suspicious['red_flag'].notna().sum())} labeled")
+    typical = d[d["performance"] == "Typical"]
+    high = typical["accruals_ratio"] > typical["accruals_ratio"].quantile(0.90)
+    top, rest = typical[high], typical[~high]
+    print(f"\nTypical companies in the top 10% of accruals: {len(top)} company-years")
+    print(f"  AAER fraud rate: {top['red_flag'].mean():.2%} ({int(top['red_flag'].sum())} of "
+          f"{int(top['red_flag'].notna().sum())} labeled) vs {rest['red_flag'].mean():.2%} for the rest "
+          f"({int(rest['red_flag'].sum())} of {int(rest['red_flag'].notna().sum())}), "
+          f"Fisher's exact p = {fisher_p(top, rest):.3f}")
+    print(f"  M-Score flag rate: {flag_rate(top['m_score']):.1%} vs {flag_rate(rest['m_score']):.1%} "
+          f"(partly built in: high accruals raise the M-Score through TATA)")
+    print(f"  With TATA held at its median: {flag_rate(top['m_score_no_tata']):.1%} vs "
+          f"{flag_rate(rest['m_score_no_tata']):.1%}")
     print("Top 15 by accruals ratio (high accruals can also be one-time gains, e.g. selling a business):")
     cols = ["name", "fiscal_year", "roa", "cfo_to_assets", "accruals_ratio", "m_score", "red_flag"]
-    print(suspicious[cols].sort_values("accruals_ratio", ascending=False).head(15).round(3).to_string())
+    print(top[cols].sort_values("accruals_ratio", ascending=False).head(15).round(3).to_string())
+
+
+def fisher_p(a, b):
+    a, b = a["red_flag"].dropna(), b["red_flag"].dropna()
+    _, p = fisher_exact([[int(a.sum()), int((a == 0).sum())], [int(b.sum()), int((b == 0).sum())]])
+    return p
 
 
 

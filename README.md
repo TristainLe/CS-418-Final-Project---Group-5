@@ -15,7 +15,7 @@ data/
     company_year.csv.zip # the cleaned dataset (see "Main columns" below)
   aaer_raw.csv           # SEC fraud cases (AAERs) as year ranges, from Bao et al. (2020)
   aaer_labels.csv        # same, one row per misstated company-year (used as the label)
-figures/                 # the 8 charts made by eda_visualizations.py (used in the report)
+figures/                 # the 9 charts made by eda_visualizations.py (used in the report)
 docs/
   Progress_Report_Group5.ipynb   # mid-term progress report
 eda_visualizations.py    # exploratory analysis and charts (Saul Hernandez)
@@ -118,7 +118,7 @@ Run these from the repo root after installing the packages. Both read `data/proc
 ```bash
 python eda_visualizations.py
 ```
-Prints summary statistics, missing values and the class balance, and saves 8 charts as PNG files in `figures/`:
+Prints summary statistics, missing values and the class balance, and saves 9 charts as PNG files in `figures/`:
 
 | File | Chart |
 |---|---|
@@ -130,6 +130,7 @@ Prints summary statistics, missing values and the class balance, and saves 8 cha
 | `5.Red_Flags_Over_Time.png` | share of flagged companies by year |
 | `6.Correlation_Heatmap.png` | correlation heatmap of the features |
 | `7.Company_Size_Bias.png` | company size of flagged vs normal companies (SEC selection bias) |
+| `8.Fraud_Signal_Ranks.png` | where fraud company-years rank on each warning signal: the frauds' median percentile rank among all labeled company-years, with a 95% bootstrap interval (50 = no difference). Only debt-to-equity clearly differs, which helps explain why the fraud models struggle |
 
 ### Machine learning
 ```bash

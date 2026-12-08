@@ -1,5 +1,9 @@
+import numpy as np
 import pandas as pd
+import matplotlib
+matplotlib.use('Agg')
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
 import seaborn as sns
 import zipfile
 import os
@@ -134,6 +138,78 @@ def main():
     plt.tight_layout()
     plt.savefig(os.path.join(FIG_DIR, '7.Company_Size_Bias.png'), dpi=300, bbox_inches='tight')
     plt.close()
+
+    plot_fraud_signal_ranks(df)
+
+
+SIGNALS = {
+    'DSRI': 'Receivables vs sales (DSRI)',
+    'GMI': 'Gross margin decline (GMI)',
+    'AQI': 'Asset quality (AQI)',
+    'SGI': 'Sales growth (SGI)',
+    'DEPI': 'Depreciation slowdown (DEPI)',
+    'SGAI': 'SG&A vs sales (SGAI)',
+    'LVGI': 'Leverage growth (LVGI)',
+    'TATA': 'Total accruals (TATA)',
+    'm_score': 'Beneish M-Score',
+    'rec_minus_rev_growth': 'Receivables minus revenue growth',
+    'debt_to_equity': 'Debt-to-equity',
+    'current_ratio': 'Current ratio',
+    'roa': 'Return on assets',
+    'log_assets': 'Company size (log assets)',
+}
+FILLED_WITH_ONE = ['GMI', 'DEPI', 'SGAI']
+
+
+def plot_fraud_signal_ranks(df, n_boot=2000, seed=0):
+    labeled = df[df['red_flag'].notna()].copy()
+    rng = np.random.default_rng(seed)
+    rows = []
+    for col, label in SIGNALS.items():
+        values = labeled[col].replace([np.inf, -np.inf], np.nan)
+        if col in FILLED_WITH_ONE:
+            values = values.mask(values == 1)
+        pct = values.rank(pct=True) * 100
+        fraud = pct[labeled['red_flag'] == 1].dropna().to_numpy()
+        boots = np.median(rng.choice(fraud, size=(n_boot, len(fraud))), axis=1)
+        lo, hi = np.percentile(boots, [2.5, 97.5])
+        rows.append({'label': f'{label}  (n={len(fraud)})', 'median': np.median(fraud), 'lo': lo, 'hi': hi})
+    ranks = pd.DataFrame(rows).sort_values('median').reset_index(drop=True)
+    ranks['clear'] = (ranks['lo'] > 50) | (ranks['hi'] < 50)
+
+    print('\nFraud company-years: median percentile rank per ratio (50 = no difference)')
+    print(ranks.round(1).to_string(index=False))
+
+    blue, gray, text, muted = '#257de0', '#9c9c9c', '#191919', '#666666'
+    fig, ax = plt.subplots(figsize=(10, 7))
+    y = np.arange(len(ranks))
+    colors = np.where(ranks['clear'], blue, gray)
+    ax.axvline(50, color=muted, lw=1, ls='--', zorder=1)
+    ax.hlines(y, ranks['lo'], ranks['hi'], color=colors, lw=2, zorder=2)
+    ax.scatter(ranks['median'], y, s=70, color=colors, edgecolor='white', linewidth=2, zorder=3)
+    ax.set_yticks(y, ranks['label'], color=text)
+    ax.set_xlim(0, 100)
+    ax.set_xlabel('Median percentile rank of fraud company-years among all labeled company-years', color=text)
+    ax.set_title('Do fraud cases stand out on the warning signals?', color=text, loc='left', fontsize=13, pad=22)
+    ax.set_ylim(-0.6, len(ranks) - 0.4)
+    ax.text(50, len(ranks) - 0.3, 'no difference', color=muted, fontsize=9, ha='center', va='bottom')
+    ax.grid(axis='x', color='#e6e6e6', lw=0.8)
+    ax.set_axisbelow(True)
+    ax.tick_params(colors=muted)
+    for side in ('top', 'right', 'left'):
+        ax.spines[side].set_visible(False)
+    ax.spines['bottom'].set_color(muted)
+    ax.legend(handles=[
+        Line2D([], [], color=blue, marker='o', markersize=8, lw=2, label='Interval excludes 50 (clear difference)'),
+        Line2D([], [], color=gray, marker='o', markersize=8, lw=2, label='Interval includes 50 (no clear difference)'),
+    ], loc='upper center', bbox_to_anchor=(0.5, -0.09), ncol=2, frameon=False)
+    fig.text(0.01, -0.08,'Dots: median rank. Lines: 95% bootstrap interval. n = fraud company-years with that ratio '
+             '(38 in total, fiscal years up to 2013).\nGMI, DEPI and SGAI exclude rows where a missing input was '
+             'filled with a neutral 1.', color=muted, fontsize=9)
+    fig.tight_layout()
+    fig.savefig(os.path.join(FIG_DIR, '8.Fraud_Signal_Ranks.png'), dpi=300, bbox_inches='tight')
+    plt.close(fig)
+
 
 if __name__ == "__main__":
     main()
